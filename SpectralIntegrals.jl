@@ -21,7 +21,7 @@ with NO stack solve:
     azimuthally symmetric stack).
 
 `closed_form_G` materializes the full `(Nx,Ny,Nz,3,3)` Green's tensor on a
-lateral grid; `mod_ClosedFormAssembly.jl` FFTs it for multi-source assembly.
+lateral grid; `mod_GreenOperator.jl` FFTs it for multi-source assembly.
 
 Two synthesis paths, dispatched on the cache type:
   - `CavityTransferCache1D`: point source, isotropic/uniaxial -- Jacobi–Anger

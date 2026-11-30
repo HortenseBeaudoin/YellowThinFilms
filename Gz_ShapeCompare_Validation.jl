@@ -26,8 +26,8 @@ using LinearAlgebra, Printf, Plots
 #                     the relative intensity difference |I_box − I_point|/I_point
 #   *_slice.png       |Ez| along z at x = X_SLICE
 #   *_nearsource.png  |Ez|² along z, 2 px beside the source, through its plane
-# Timings: build (grid + cache), precompute (Ĝ per source depth, all rows),
-# apply (FFT · multiply · iFFT only). A small warm-up runs first, so JIT
+# Timings: build (grid + cache), precompute (one single-plane GreenOperator per
+# source depth, all rows), apply (FFT · multiply · iFFT only). A small warm-up runs first, so JIT
 # compilation is not counted.
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -73,10 +73,10 @@ zia = 0.85; dipia = Dipole_constructor(:z, ω, x0, zia, 2)
 zib = 1.65; dipib = Dipole_constructor(:z, ω, x0, zib, 2)
 xic = 0.75; zic = 1.15; dipic = Dipole_constructor(:z, ω, xic, zic, 2)
 
-# ── Operator: cache + Ĝ cache on the output volume ──
+# ── Operator: cache + one single-plane GreenOperator per source depth, on the output volume ──
 
 struct ShapeOperator
-    grid; caches; kw; zobs; rows; ghat_cache
+    grid; cache; kw; zobs; rows; ops
 end
 
 function build_operator(stack, src; box::Bool, nv=v, nrows=n, quick=false)
@@ -97,14 +97,19 @@ function build_operator(stack, src; box::Bool, nv=v, nrows=n, quick=false)
         kw = NamedTuple()
         nodes = "$(length(kx)) kx"
     end
-    return ShapeOperator(grid, Dict(src => cache), kw, zobs, rows, Dict()), nodes
+    return ShapeOperator(grid, cache, kw, zobs, rows, Dict{Float64,LayerGreenOperator}()), nodes
 end
 
-precompute!(op, src, depths) = precompute_ghats!(op.ghat_cache, op.caches, op.grid, Dict(src => depths), op.zobs; op.kw...)
+function precompute!(op, src, depths)
+    for z in depths
+        haskey(op.ops, z) || (op.ops[z] = build_layer_operator(op.cache, op.grid, [z], op.zobs; op.kw...))
+    end
+end
 
 "Field of one dipole on the y = 0 row: (x, row, component)."
 function field(op, dip)
-    parts = closed_form_field(op.caches, op.grid, op.zobs, [dip]; ghat_cache=op.ghat_cache, op.kw...)
+    gop = op.ops[dip.z]
+    parts = apply_operator(gop, dipole_moments(gop, [dip]))
     E = zeros(ComplexF64, op.grid.Nx, length(op.rows), 3)
     seen = Dict(o => 0 for o in keys(op.zobs))
     for (j, (l, _)) in enumerate(op.rows)
@@ -237,8 +242,8 @@ for (dip, zr, lbl, f) in ((dipia, (1, 60), "Dip.zia, vac-glass-vac, all layers",
 end
 
 # ── Timing table ──
-println("\nTimings (seconds; after warm-up). precompute = Ĝ for the listed source depths, all 60 rows;")
-println("apply = one dipole, FFT · multiply · iFFT only (every Ĝ precomputed).")
+println("\nTimings (seconds; after warm-up). precompute = one GreenOperator per listed source depth, all 60 rows;")
+println("apply = one dipole, FFT · multiply · iFFT only (operator precomputed).")
 @printf("%-8s | %-34s | %-34s\n", "config", NAMES...)
 @printf("%-8s | %-34s | %-34s\n", "", ("build / precomp (per depth) / apply" for _ in 1:2)...)
 for (label, t) in timings

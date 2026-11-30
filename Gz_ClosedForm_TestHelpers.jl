@@ -67,3 +67,35 @@ function stack_rows(stack, pz)
     end
     return rows, cum
 end
+
+# Direct per-dipole reference for the FFT operator: Σ over dipoles of closed_form_G at that
+# dipole's own offsets x_i − x_dip (dipole snapped to its nearest pixel, lateral=:direct on a
+# 2D cache: an exact sum, no FFT, no padding, so no wraparound possible).
+# zobs: Dict(obs layer => local depths). Returns Dict(obs layer => (Nx, Ny, Nz, component)).
+function direct_field(cache, grid, zobs, dips; kw...)
+    xs, ys = grid_offsets(grid)
+    out = Dict(o => zeros(ComplexF64, grid.Nx, grid.Ny, length(zs), 3) for (o, zs) in zobs)
+    kwd = cache isa CavityTransferCache2D ? (; kw..., lateral=:direct) : kw
+    for d in dips, (o, zs) in zobs
+        xd, yd = round(d.x / grid.Δx) * grid.Δx, round(d.y / grid.Δy) * grid.Δy
+        G = closed_form_G(cache, o, d.z, collect(Float64, zs), xs .- xd, ys .- yd; kwd...)
+        for q in 1:3
+            out[o] .+= G[:, :, :, :, q] .* d.p[q]
+        end
+    end
+    return out
+end
+
+# Field of `dips` (one source layer) through the GreenOperator, one single-plane operator per
+# distinct source depth (any depths, any observation depths), summed.
+function operator_field(cache, grid, zobs, dips; kw...)
+    out = Dict(o => zeros(ComplexF64, grid.Nx, grid.Ny, length(zs), 3) for (o, zs) in zobs)
+    for z in unique(d.z for d in dips)
+        op = build_layer_operator(cache, grid, [z], zobs; kw...)
+        E = apply_operator(op, dipole_moments(op, [d for d in dips if d.z == z]))
+        for o in keys(E)
+            out[o] .+= E[o]
+        end
+    end
+    return out
+end

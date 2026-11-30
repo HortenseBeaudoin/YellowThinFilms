@@ -10,7 +10,9 @@ using LinearAlgebra, StaticArrays, Printf, Random
 #      layers :toeplitz depends on z'−zpos only and :hankel on z'+zpos only
 #      (1D and 2D caches, source layers 1 -- flipped local z -- and 2);
 #      the identities fail on a biaxial source layer (reported).
-#  [o] apply_operator = closed_form_field (the per-(source depth) route) for
+#  [o] apply_operator = direct per-dipole sum of closed_form_G at each dipole's
+#      own offsets (lateral=:direct: no FFT, no padding, so this also checks the
+#      zero-padded linear convolution -- formerly Assembly [a]) for
 #      random moments on several source planes and lateral positions, every
 #      observation layer: structured (iso point 1D, iso box 2D, iso source
 #      layer in a biaxial stack), toeplitz_dense (biaxial source layer) and
@@ -29,6 +31,9 @@ using LinearAlgebra, StaticArrays, Printf, Random
 #      a hyperbolic source layer keeps its own side whole (fallback); the grouped
 #      build shares one skeleton across groups.
 #  [m] build / apply time and memory, structured vs dense, on a larger case.
+#  [1] one source plane: every block dense (= direct sum, non-uniform
+#      observation depths allowed); dipole_moments snaps off-plane depths to
+#      the nearest source plane (snap=false errors); observation_plane snaps.
 # ─────────────────────────────────────────────────────────────────────────────
 
 ω = 2π
@@ -80,20 +85,23 @@ for (lbl, st, src, mk, kw) in (("iso 1D, layer 2", stack_iso, 2, c1d, (;)),
 end
 passed["t"] = worst_split < 1e-13 && worst_struct < 1e-12
 
-# ── [o] operator vs per-depth route ──
-println("[o] apply_operator vs closed_form_field")
+# ── [o] operator vs direct per-dipole sum ──
+println("[o] apply_operator vs direct per-dipole closed_form_G sum")
 function random_moments(op; nsrc=5)
     P = zeros(ComplexF64, op.grid.Nx, op.grid.Ny, length(op.z_src), 3)
     for _ in 1:nsrc
         P[rand(1:op.grid.Nx), rand(1:op.grid.Ny), rand(1:length(op.z_src)), :] .= randn(ComplexF64, 3)
     end
+    # opposite corners: their largest offsets reach ±(N−1) pixels, wrapped without the 2× padding
+    P[1, op.grid.Ny, 1, :] .= randn(ComplexF64, 3)
+    P[op.grid.Nx, 1, end, :] .= randn(ComplexF64, 3)
     return P
 end
 function reference(op, cache, P, zobs; kw...)
     xg, yg = grid_offsets(op.grid)
     dips = [Dipole_constructor(Vector(P[i, j, k, :]), ω, xg[i], op.z_src[k], op.source_layer; y=yg[j])
             for i in axes(P, 1), j in axes(P, 2), k in axes(P, 3) if any(!iszero, P[i, j, k, :])]
-    return closed_form_field(Dict(op.source_layer => cache), op.grid, zobs, dips; kw...)
+    return direct_field(cache, op.grid, zobs, dips; kw...)
 end
 worst_o = 0.0
 for (lbl, st, src, mk, kw, box, structure, expect) in (
@@ -113,9 +121,9 @@ for (lbl, st, src, mk, kw, box, structure, expect) in (
     R = reference(op, c, P, zobs; kw...)
     e = maximum(relerr(E[o], R[o]) for o in keys(zobs))
     global worst_o = max(worst_o, kinds[src] == expect ? e : Inf)
-    @printf("   %-40s same-layer block %-15s vs per-depth route %.2e\n", lbl, kinds[src], e)
+    @printf("   %-40s same-layer block %-15s vs direct sum %.2e\n", lbl, kinds[src], e)
 end
-passed["o"] = worst_o < 1e-10
+passed["o"] = worst_o < 1e-9          # NUFFT (nufft_eps 1e-12) vs exact lateral sum, as the old Assembly [a]
 
 # ── [g] φ-dependent kρ grid ──
 println("[g] grouped (φ-dependent) kρ grid, biaxial box 2D, layer 2")
@@ -209,6 +217,36 @@ for structure in (:auto, :dense)
     @printf("   %-6s build %6.2f s  apply %.3f s  (%d source × %d obs planes)\n", structure, tb, ta, 32, 32)
     operator_summary(op)
     structure === :auto ? (global Em = E) : @printf("   structured vs dense: %.1e\n", relerr(Em[2], E[2]))
+end
+
+# ── [1] one source plane ──
+println("[1] one source plane: dense blocks, any observation depths, = direct sum; depth snapping")
+let st = stack_iso, src = 2, c = c2d(stack_iso, 2), kw = (box_lateral=(s, s), Δz_box=s, lateral=:nufft, nufft_eps=1e-12)
+    zsrc = planes(st[src].d)
+    z0 = zsrc[3]
+    zobs = Dict(1 => [0.05, 0.3, 0.92], 2 => planes(st[2].d), 3 => [0.4])     # non-uniform: allowed with one source plane
+    op = build_layer_operator(c, grid, [z0], zobs; kw...)
+    kinds_ok = all(b -> b.kind == :dense, op.blocks)
+    xg, yg = grid_offsets(grid)
+    dip(z) = Dipole_constructor([0.3, -0.2im, 1.0], ω, xg[5], z, src; y=yg[9])
+    E = apply_operator(op, dipole_moments(op, [dip(z0)]))
+    R = direct_field(c, grid, zobs, [dip(z0)]; kw...)
+    e = maximum(relerr(E[o], R[o]) for o in keys(zobs))
+    # source snapping: off-plane depth lands on the nearest plane (single plane: any depth; @warn), snap=false errors
+    P0 = dipole_moments(op, [dip(z0)])
+    snap1 = dipole_moments(op, [dip(z0 + 0.3s)]) == P0
+    strict = try dipole_moments(op, [dip(z0 + 0.3s)]; snap=false); false catch; true end
+    # several planes (only z_src / grid / layer are used): 0.4 step snaps to the nearest one (@info)
+    opm = LayerGreenOperator(src, grid, zsrc, false, GreenOperator.ZBlock[], (;), Dict{Int,Float64}())
+    Pm = dipole_moments(opm, [dip(zsrc[4] - 0.4s), dip(zsrc[4])])
+    snapm = Pm[5, 9, 4, :] == 2 .* ComplexF64[0.3, -0.2im, 1.0] && count(!iszero, Pm) == 3
+    # observation snapping
+    k1, z1 = observation_plane(op, 1, 0.31)
+    k2, z2 = observation_plane(op, 2, zobs[2][5])
+    obs_ok = (k1, z1) == (2, 0.3) && (k2, z2) == (5, zobs[2][5])
+    @printf("   blocks all dense: %s   vs direct sum: %.2e   source snap 1 plane / %d planes / strict: %s / %s / %s   observation snap: %s\n",
+            kinds_ok, e, length(zsrc), snap1, snapm, strict, obs_ok)
+    passed["1"] = kinds_ok && e < 1e-9 && snap1 && snapm && strict && obs_ok
 end
 
 println()

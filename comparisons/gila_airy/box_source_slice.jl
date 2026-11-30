@@ -66,8 +66,11 @@ function own_slice()
                                        maxevals = OWN_OPTS.maxevals)
     @info "own: box grid" n_kρ = length(kρ) n_φ = length(φs) elapsed = time() - t0
     kw = (box_lateral = (sf, sf), Δz_box = sf, lateral = OWN_OPTS.lateral)
-    field(φ, wφ, z) = closed_form_field(Dict(1 => build_cavity_transfer_2d(stack, ω, 1, kρ, wρ, φ, wφ; obs_layers = [1])),
-                                        grid, Dict(1 => z), [dip]; kw...)[1]
+    function field(φ, wφ, z)                                             # one source plane: dense, any obs depths
+        op = build_layer_operator(build_cavity_transfer_2d(stack, ω, 1, kρ, wρ, φ, wφ; obs_layers = [1]),
+                                  grid, [z_src], Dict(1 => z); kw...)
+        return apply_operator(op, dipole_moments(op, [dip]))[1]
+    end
 
     # rows near the source need the fine φ grid (see G_z-z_Box-Source/mod_OwnSolverRun.jl), in chunks
     near = [k for k in 1:n_top if abs(k - SRC_ROW) <= OWN_OPTS.near_rows]   # `depth` is in height order

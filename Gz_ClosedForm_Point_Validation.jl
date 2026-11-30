@@ -15,8 +15,9 @@ using LinearAlgebra, StaticArrays, Printf
 #      itself converged closer than that (confirmed: a dense 64k-node fixed rule
 #      and point_kx_grid agree to ~2e-5 there, both ~1e-1 off the model at
 #      |ζ| = 0.15). Those rows are reported, not failed on.
-#  [b] closed_form_field: batched multi-dipole (several depths, several lateral
+#  [b] GreenOperator: batched multi-dipole (several depths, several lateral
 #      positions and moments) = Σ single-dipole applies, 1D and 2D caches
+#      (`operator_field`, Gz_ClosedForm_TestHelpers.jl)
 #  [c] 2D cache on an azimuthally symmetric stack: rotation fill = full per-node
 #      solve = 1D path on the same kρ nodes; NUFFT = exact separable sum
 #  [d] 90° rotation covariance, full-solve branch: G_B(R r) = R G_A(r) Rᵀ with B
@@ -74,7 +75,7 @@ end
 passed["a"] = worst_a < 1e-3
 
 # ── [b] linearity of the multi-source assembly ──
-println("[b] closed_form_field: batched = Σ singles")
+println("[b] GreenOperator: batched = Σ singles")
 dips = [Dipole_constructor(:z, ω, 0.0, 0.6, 2), Dipole_constructor(:x, ω, 0.2, 0.6, 2; y=0.1),
         Dipole_constructor([0.3, -0.7im, 1.0], ω, -0.3, 1.3, 2; y=-0.2)]
 zobs = Dict(1 => [1.5], 2 => [0.2, 1.0, 1.8], 3 => [0.4])
@@ -86,8 +87,8 @@ stack_bi = [lay(m_vac, 1.0), lay(m_bi, 2.0), lay(m_vac, 1.0)]
 c2 = Dict(2 => build_cavity_transfer_2d(stack_bi, ω, 2, kρ, wρ, φs, wφ))
 worst_b = 0.0
 for (lbl, caches) in (("1D, vac/glass/vac", c1), ("2D, biaxial", c2))
-    Eb = closed_form_field(caches, grid, zobs, dips)
-    Es = [closed_form_field(caches, grid, zobs, [d]) for d in dips]
+    Eb = operator_field(caches[2], grid, zobs, dips)
+    Es = [operator_field(caches[2], grid, zobs, [d]) for d in dips]
     e = maximum(relerr(Eb[o], sum(E[o] for E in Es)) for o in keys(zobs))
     global worst_b = max(worst_b, e)
     @printf("   %-20s %.2e\n", lbl, e)

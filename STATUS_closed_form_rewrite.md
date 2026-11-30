@@ -361,6 +361,17 @@ Files lose the `mod_` prefix, and each module takes its file's name. Older entri
 
 Exported names (`CavityTransferCache1D`, `closed_form_G`, ...) are unchanged. `mod_ClosedFormAssembly.jl`, `mod_GreenOperator.jl` and `mod_Dipz_SemiAnalytical.jl` keep their names for now. Scripts outside this repository that `include("mod_*.jl")` or `import ..Materials` etc. need the new names.
 
+## GreenOperator covers the per-depth route (2026-11-30, branch `cleanup`)
+
+Goal: archive `mod_ClosedFormAssembly.jl` and keep `mod_GreenOperator.jl` only.
+
+- **One source plane = per-depth cost.** Before, `build_layer_operator(cache, grid, [z0], zobs)` cost 1.2–1.6× the build and 1.3–3.6× the apply of `precompute_ghats!` + `closed_form_field` (iso/biaxial box 2D, iso point 1D, 32² and 64² px, 8/16 obs planes per layer). The Toeplitz+Hankel split evaluates `G` twice, the z-FFTs and skeleton GEMMs add work, and one plane has no z structure to exploit. Now, with `length(z_src) == 1`, every block is plain `:dense` (unless `structure=:structured` is forced), and the observation planes may be any depths (no uniform grid). Re-measured: build ×1.00–1.10, apply ×0.83–1.07, same memory, identical field (0 difference). `build_layer_operator_grouped` skips the skeleton precompute for one plane.
+- **Depth snapping.** `dipole_moments(op, dips; snap=true)` moves a depth that is not on a source plane to the nearest one. It reports this in one message per call: `@info`, or `@warn` if the move is more than half a plane step (any move on a single-plane operator). `snap=false` keeps the old error. New `observation_plane(op, obs_layer, z) -> (k, z_k)` does the same for observation depths.
+- Validation: Operator suite `[1]` (one plane: all blocks dense, = `closed_form_field` to 0, non-uniform obs depths; snapping on 1 and 8 planes, strict mode, observation snapping). Full Operator suite passes.
+- **ClosedFormAssembly archived** (`archive/`, with its validation and a README). `grid_offsets`, `padded_offsets`, `_padded_size` moved to `CurrentSheets.jl` (the first two exported); the FFT plan cache `_plan` moved into `mod_GreenOperator.jl`. `ClosedForm.jl` no longer loads it.
+- Operator `[o]` and `[1]` now compare against `direct_field` (`Gz_ClosedForm_TestHelpers.jl`): Σ over dipoles of `closed_form_G` at each dipole's own offsets, `lateral=:direct` (no FFT, no padding). `[o]` always puts two sources in opposite corners, so it also covers the wraparound check of the old Assembly `[a]`; its tolerance is 1e-9 (NUFFT vs exact sum, as Assembly `[a]`).
+- Ported to GreenOperator: Point `[b]` (`operator_field` helper: one single-plane operator per source depth, summed), `Gz_ShapeCompare_Validation.jl` (one single-plane operator per source depth), `comparisons/gila_airy/box_source_slice.jl` (single plane, non-uniform obs rows), `Small_example` (uniform source planes, snapping).
+
 ## Changes since 2026-09-24
 
 - **2026-09-28/30: Gila anisotropic study.** Written up in `RESULTS_gila_anisotropic_comparison.md`, with metrics in `diagnostics/results_summary.csv` (regenerate with `diagnostics/summarize_results.jl`). Conclusions:
@@ -385,15 +396,15 @@ Load everything with `include("ClosedForm.jl")`.
 | `StackResponses.jl` | `_R_cavity`, `_seed_from_sources`, `_cavity_resummation`, `_walk_stack`, `_cavity_transfer_columns` (→ `T^o`); `Modal_amp`/`Modal_amp_profile` (direct per-kt solve, the foundation test's reference). |
 | `SpectralSingularities.jl` | `kspace_features`: light lines, real-axis poles, cut-offs, `material_class`, `branch_points`. |
 | `QuadratureRules.jl` | Engine choice, `adaptive_kx_grid` (Gauss–Kronrod), `gl_rule`, graded panels, `build_kphi_grid`. |
-| `CurrentSheets.jl` | `Sheet`, uniform DFT grid + FFT pair, `point_current_sheet`. |
+| `CurrentSheets.jl` | `Sheet`, uniform DFT grid (`uniform_kxky_grid`, `grid_offsets`, `padded_offsets`), `point_current_sheet`. |
 | `SpectralCachedResponses.jl` | `CavityTransferCache1D` / `2D` (+ builders): `T^o`, `Q_src`, point seeds (`sb = −sib_raw`), mode field basis, `ϵ_src`. |
 | `SpectralIntegrals.jl` | Synthesis: `amplitude_at`, `direct_amplitude`, `interior_slab_at`, `ez_local_density`, `closed_form_G` (1D J0/J1/J2; 2D exact sum or NUFFT; `box_lateral`, `Δz_box`), `closed_form_pixel`, `box_lateral_factor`. |
-| `mod_ClosedFormAssembly.jl` | Multi-source FFT assembly: `build_closed_form_green`, `apply_ghat`, `apply_closed_form`, `closed_form_field`. |
 | `SpectralQuadratureGrids.jl` | Adaptive grids: `point_kx_grid` (1D, point), `point_kρ_grid_2d` and `box_kρ_grid` (2D, box-aware). |
 | `mod_Dipz_SemiAnalytical.jl` | Semi-analytical point-dipole model (vacuum/3-layer), kept only as an independent reference for the point validation. |
 | `ClosedForm.jl` | Loader. |
 | `Gz_ClosedForm_*_Validation.jl`, `Gz_ClosedForm_TestHelpers.jl` | Validation suite (below). |
 | `compare_gila_own_solver.jl`, `mod_StackCompare.jl`, `mod_OwnSolverRun.jl`, `mod_GilaRun.jl` | Comparison with GilaElectromagnetics (below). Outputs: `figures/`, `field_cache/` (both solvers' fields), `greens_cache/` (Gila's vacuum operator). |
+| `archive/` | Not loaded: `mod_ClosedFormAssembly.jl` (per-depth FFT assembly, `closed_form_field`; replaced by `mod_GreenOperator.jl`, 2026-11-30) and its validation. See `archive/README.md`. |
 | `ShapeCompare_figs/` | Figures from the last legacy-vs-new comparison, plus your copy of that script (it needs the removed legacy modules, so it is an archive and won't run). |
 
 ## Validation suite (no legacy code; `julia --project=. -t 8 <file>`, each prints PASS/FAIL)
@@ -401,7 +412,7 @@ Load everything with `include("ClosedForm.jl")`.
 - **`Gz_ClosedForm_Foundation_Validation.jl`** (~5 s): `T^o·[S₊;S₋]` = `Modal_amp` / `Modal_amp_profile`, iso/uniaxial/biaxial/gyrotropic, 6.5e-15.
 - **`Gz_ClosedForm_Point_Validation.jl`** (~2 min):
   - `point_kx_grid` + 1D path vs the semi-analytical model: 6.9e-11 external, and internal for rows |ζ| > 0.3, where the model is itself converged.
-  - Batched = Σ singles: 3e-16.
+  - Batched = Σ singles (through GreenOperator, `operator_field`): 3e-16.
   - 2D rotation fill = full solve = 1D: 6e-15; NUFFT = exact sum: 1e-13.
   - 90° rotation covariance on biaxial/gyrotropic: 5e-14.
   - Reciprocity between layers, iso and biaxial: 2e-14.

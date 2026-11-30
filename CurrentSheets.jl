@@ -1,6 +1,6 @@
 module CurrentSheets
 
-export Sheet, uniform_kxky_grid, point_current_sheet
+export Sheet, uniform_kxky_grid, point_current_sheet, grid_offsets, padded_offsets
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  Constant and structures declaration
@@ -87,6 +87,32 @@ function uniform_kxky_grid(; L::Real, Δx::Real, Ly::Real=L, Δy::Real=Δx)
 
     return (Nx=Nx, Ny=Ny, Δx=2Lf / Nx, Δy=2Lyf / Ny,
             midx=1 + fld(Nx, 2), midy=1 + fld(Ny, 2), L=Lf, Ly=Lyf)
+end
+
+"""
+    grid_offsets(grid) -> (xs, ys)
+
+Physical pixel positions `x_i = (i − midx)·Δx`, `y_j = (j − midy)·Δy` of a `uniform_kxky_grid`.
+"""
+grid_offsets(grid::NamedTuple) = (Float64[(i - grid.midx) * grid.Δx for i in 1:grid.Nx],
+                                  Float64[(j - grid.midy) * grid.Δy for j in 1:grid.Ny])
+
+"Padded transform size `(Px, Py) = (2Nx, 2Ny)` of `grid`: room for every source–observation offset."
+_padded_size(grid::NamedTuple) = (2 * grid.Nx, 2 * grid.Ny)
+
+"""
+    padded_offsets(grid) -> (xs, ys)
+
+The `2Nx × 2Ny` lateral offsets `G` is sampled on for an exact linear (not
+circular) convolution, centred and ascending (`xs[1 + Nx] = 0`), as
+`closed_form_G` (and its NUFFT path) want them. They cover every
+source–observation offset of `grid`, `−(Nx−1)…(Nx−1)` pixels, plus one unused
+row `−Nx`.
+"""
+function padded_offsets(grid::NamedTuple)
+    Px, Py = _padded_size(grid)
+    return (Float64[(i - (1 + Px ÷ 2)) * grid.Δx for i in 1:Px],
+            Float64[(j - (1 + Py ÷ 2)) * grid.Δy for j in 1:Py])
 end
 
 """

@@ -8,9 +8,10 @@ each wanted observation layer. Everything grid-dependent is precomputed;
 `apply_operator` then does only FFTs, pointwise 3×3 products and (for dense
 and skeleton blocks) plane-by-plane products, all in k-space.
 
-Lateral: as `mod_ClosedFormAssembly.jl` -- `G` sampled on the 2× zero-padded
-offset grid, FFT'd once, so the lateral sum over sources is an exact linear
-convolution.
+Lateral: `G` sampled on the 2× zero-padded offset grid (`padded_offsets`),
+FFT'd once, so the lateral sum over sources is an exact linear convolution
+(on an `Nx×Ny` grid the offsets `x_i − x_j` span `−(Nx−1)…(Nx−1)` pixels, so
+`G` on `2Nx×2Ny` offsets and the zero-padded sources never wrap).
 
 Axial, one block per (source layer, observation layer):
 
@@ -53,21 +54,37 @@ are the source layer's local depths as `closed_form_G` takes them (`Dipole.z`).
 """
 module GreenOperator
 
-export LayerGreenOperator, build_layer_operator, build_layer_operator_grouped, apply_operator, dipole_moments, operator_summary
+export LayerGreenOperator, build_layer_operator, build_layer_operator_grouped, apply_operator, dipole_moments, observation_plane, operator_summary
 export ZSkeleton, z_skeletons, z_skeletons_grouped
 
 import ..LayeredMaterials: _is_azimuthally_symmetric_stack, IsotropicMaterial, UniaxialMaterial, AbstractLayer
 import ..BerremanModes: _modes_layer
 import ..SpectralCachedResponses: AbstractCavityTransferCache, CavityTransferCache1D, CavityTransferCache2D, build_cavity_transfer_2d
 import ..SpectralIntegrals: closed_form_G
-import ..ClosedFormAssembly: padded_offsets, _plan, _padded_size
 import ..Dipoles: Dipole
-import ..CurrentSheets: _nearest_node_index
+import ..CurrentSheets: _nearest_node_index, padded_offsets, _padded_size
 
 using LinearAlgebra
 using Base.Threads
 using FFTW
 using Printf
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  FFT plans: in place, over dims (1,2), threaded, cached per array size
+# ─────────────────────────────────────────────────────────────────────────────
+const _PLANS = Dict{Tuple{Symbol,Tuple},Any}()
+const _PLAN_LOCK = ReentrantLock()
+
+function _plan(kind::Symbol, A::Array{ComplexF64})
+    lock(_PLAN_LOCK) do
+        get!(_PLANS, (kind, size(A))) do
+            FFTW.set_num_threads(Threads.nthreads())
+            scratch = similar(A)            # MEASURE overwrites its input
+            kind === :fft ? plan_fft!(scratch, (1, 2); flags=FFTW.MEASURE) :
+                            plan_bfft!(scratch, (1, 2); flags=FFTW.MEASURE)
+        end
+    end
+end
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  Blocks
@@ -419,6 +436,9 @@ equal. `kwargs` go to `closed_form_G` (e.g. `box_lateral=(Δx,Δy)`, `Δz_box`,
 
 `structure`: `:auto` (media test + numerical check), `:structured` (force),
 `:dense` (no z structure anywhere: `D` for everything, as a reference).
+With a single source plane (`length(z_src) == 1`) every block is dense unless
+`structure=:structured` is forced: the cost is then that of one source depth of
+the per-depth route, and `z_obs_by_layer[o]` may be any depths (not uniform).
 
 `skeleton=true`: the blocks with no Toeplitz/Hankel structure (cross layer, and
 the scattered part of a biaxial same-layer block) are stored on skeleton planes
@@ -443,13 +463,22 @@ function build_layer_operator(cache::AbstractCavityTransferCache, grid::NamedTup
     Px, Py = _padded_size(grid)
     blocks = ZBlock[]
     timings = Dict{Int,Float64}()
-    use_sk = skeleton && structure !== :dense
+    # One source plane: there is no z structure to exploit (Toeplitz/Hankel would evaluate
+    # G twice, skeletons barely shrink anything), so every block is the plain dense one --
+    # the same work as one depth of the per-depth route. The observation planes may then
+    # be any depths (no uniform grid needed).
+    single = Ns == 1 && structure !== :structured
+    use_sk = skeleton && structure !== :dense && !single
     skel() = (skeletons === nothing && (skeletons = _cache_skeletons(cache, zs_int, z_obs_by_layer; tol=skeleton_tol)); skeletons)
 
     for o in sort(collect(keys(z_obs_by_layer)))
         zo = collect(Float64, z_obs_by_layer[o])
         isempty(zo) && continue
         No = length(zo)
+        if single
+            timings[o] = @elapsed push!(blocks, _dense_block(cache, o, zs_int, zo, grid, Ns, No; terms=:all, kw...))
+            continue
+        end
         Δo = _uniform_step(zo)
         (Δo >= 0) || error("build_layer_operator: z_obs for layer $o must be increasing")
         t = @elapsed begin
@@ -502,7 +531,7 @@ function build_layer_operator_grouped(stack::Vector{<:AbstractLayer}, ω::Real, 
     obs = sort(collect(keys(z_obs_by_layer)))
     op = nothing; t_cache = 0.0; t_build = 0.0
     sk = get(kwargs, :skeletons, nothing)
-    if sk === nothing && get(kwargs, :skeleton, true) && get(kwargs, :structure, :auto) !== :dense
+    if sk === nothing && length(z_src) > 1 && get(kwargs, :skeleton, true) && get(kwargs, :structure, :auto) !== :dense
         t_build += @elapsed sk = z_skeletons_grouped(stack, ω, source_layer, groups, z_src, z_obs_by_layer;
                                                      tol=get(kwargs, :skeleton_tol, 1e-6))
     end
@@ -713,23 +742,69 @@ function apply_operator(op::LayerGreenOperator, P::AbstractArray{<:Number,4})
 end
 
 """
-    dipole_moments(op, dips) -> P
+`(k, moved, far)` for depth `z` on the planes `zs`: `k` the nearest plane, `moved`
+when `z` is not on it, `far` when it is more than half a plane step away (outside
+the planes' range, or any move with a single plane).
+"""
+function _snap_depth(zs::AbstractVector{<:Real}, z::Real)
+    tol = 1e-9 * max(1.0, maximum(abs, zs))
+    k = argmin(abs.(zs .- z))
+    dist = abs(zs[k] - z)
+    h = length(zs) > 1 ? minimum(abs, diff(sort(zs))) : 0.0
+    return k, dist > tol, dist > h / 2 + tol
+end
+
+"One message per call listing the snapped depths: `@warn` if any moved more than half a plane step, else `@info`."
+function _report_snaps(who, what, snaps)
+    isempty(snaps) && return
+    far = any(s -> s[3], snaps)
+    msg = "$who: $what snapped to the nearest plane: " *
+          join([@sprintf("z = %.6g → %.6g", z, zk) for (z, zk, _) in unique(snaps)], ", ") *
+          (far ? " (more than half a plane step: declare a plane there for the exact depth)" : "")
+    far ? (@warn msg) : (@info msg)
+end
+
+"""
+    dipole_moments(op, dips; snap=true) -> P
 
 Moments array for `apply_operator`: each dipole snapped to its nearest pixel
-of `op.grid` and to its source plane, which must be one of `op.z_src`.
+of `op.grid` and to the nearest source plane of `op.z_src`. A depth that is not
+on a plane is moved to it and reported in one message (`@info`; `@warn` if it
+moved more than half a plane step -- e.g. any move on a single-plane operator).
+`snap=false`: a depth off the planes is an error instead.
 """
-function dipole_moments(op::LayerGreenOperator, dips::AbstractVector{<:Dipole})
+function dipole_moments(op::LayerGreenOperator, dips::AbstractVector{<:Dipole}; snap::Bool=true)
     g = op.grid
     P = zeros(ComplexF64, g.Nx, g.Ny, length(op.z_src), 3)
-    tol = 1e-9 * max(1.0, maximum(abs, op.z_src))
+    snaps = Tuple{Float64,Float64,Bool}[]
     for d in dips
         d.layer == op.source_layer || error("dipole_moments: dipole in layer $(d.layer), operator source layer $(op.source_layer)")
-        k = findfirst(z -> abs(z - d.z) <= tol, op.z_src)
-        k === nothing && error("dipole_moments: dipole depth $(d.z) is not one of the operator's source planes")
+        k, moved, far = _snap_depth(op.z_src, d.z)
+        if moved
+            snap || error("dipole_moments: dipole depth $(d.z) is not one of the operator's source planes (nearest $(op.z_src[k]))")
+            push!(snaps, (d.z, op.z_src[k], far))
+        end
         i, j = _nearest_node_index(g, d.x, d.y)
         @views P[i, j, k, :] .+= d.p
     end
+    _report_snaps("dipole_moments", "source depth(s)", snaps)
     return P
+end
+
+"""
+    observation_plane(op, obs_layer, z) -> (k, z_k)
+
+Index `k` of the observation plane of `obs_layer` nearest to local depth `z`, and
+its depth: `apply_operator(op, P)[obs_layer][:, :, k, :]` is the field there.
+A depth off the planes is reported as in `dipole_moments`.
+"""
+function observation_plane(op::LayerGreenOperator, obs_layer::Int, z::Real)
+    i = findfirst(b -> b.obs_layer == obs_layer, op.blocks)
+    i === nothing && error("observation_plane: layer $obs_layer is not an observation layer of this operator")
+    zo = op.blocks[i].z_obs
+    k, moved, far = _snap_depth(zo, z)
+    _report_snaps("observation_plane", "observation depth", moved ? [(Float64(z), zo[k], far)] : Tuple{Float64,Float64,Bool}[])
+    return k, zo[k]
 end
 
 "Memory and build time per block."
