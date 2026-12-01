@@ -32,7 +32,7 @@ using LinearAlgebra, Printf, FastGaussQuadrature
 include("Gz_ClosedForm_TestHelpers.jl")
 const KCAP = 150.0
 const BOX = (0.1, 0.1, 0.1)
-grid = uniform_kxky_grid(L=0.3, Δx=0.1)
+grid = uniform_xy_grid(L=0.3, Δx=0.1)
 xs, ys = grid_offsets(grid)
 const ρFAR = hypot(0.3, 0.3)
 groups = ["self slab", "neighbour", "across iface"]

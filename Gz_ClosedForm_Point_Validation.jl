@@ -45,7 +45,7 @@ passed = Dict{String,Bool}()
 println("[a] point_kx_grid + 1D cache vs semi-analytical (vacuum, whole stack, rows with |ζ| > 0.3)")
 stack_v = [lay(m_vac, 2.0), lay(m_vac, 2.0), lay(m_vac, 2.0)]
 pz = 0.1
-grid = uniform_kxky_grid(L=1.0, Δx=0.1)
+grid = uniform_xy_grid(L=1.0, Δx=0.1)
 xs, ys = grid_offsets(grid)
 rows, cum = stack_rows(stack_v, pz)
 worst_a = 0.0
@@ -99,7 +99,7 @@ passed["b"] = worst_b < 1e-12
 println("[c] 2D rotation fill vs full solve vs 1D (same kρ nodes); NUFFT vs exact sum")
 stack_u = [lay(m_vac, 1.0), lay(m_uni, 0.8), lay(m_gl, 0.5), lay(m_vac, 1.0)]
 kρ, wρ = kρ_grid(stack_u); φs, wφ = uniform_φ(64)
-g5 = uniform_kxky_grid(L=0.5, Δx=0.1); x5, y5 = grid_offsets(g5)
+g5 = uniform_xy_grid(L=0.5, Δx=0.1); x5, y5 = grid_offsets(g5)
 worst_c = 0.0; worst_nu = 0.0
 for src in 1:3
     cr = build_cavity_transfer_2d(stack_u, ω, src, kρ, wρ, φs, wφ)

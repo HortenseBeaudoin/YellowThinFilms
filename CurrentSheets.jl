@@ -1,6 +1,6 @@
 module CurrentSheets
 
-export Sheet, uniform_kxky_grid, point_current_sheet, grid_offsets, padded_offsets
+export Sheet, uniform_xy_grid, point_current_sheet, grid_offsets, padded_offsets
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  Current Sheet
@@ -10,7 +10,7 @@ export Sheet, uniform_kxky_grid, point_current_sheet, grid_offsets, padded_offse
     Sheet(J, z)
 
 `J[:, :, 1:3] = (Jx, Jy, Jz)`, shape `(Nx, Ny, 3)` = (x, y, component): a current
-density sampled on a `uniform_kxky_grid`, at local depth `z` (top-referenced
+density sampled on a `uniform_xy_grid`, at local depth `z` (top-referenced
 within the host layer, same convention as `Dipole.z`).
 
 # Fields
@@ -87,7 +87,7 @@ function _nearest_node_index(grid::NamedTuple, x::Real, y::Real)
 end
 
 """
-    uniform_kxky_grid(; L, Δx, Ly=L, Δy=Δx) -> NamedTuple
+    uniform_xy_grid(; L, Δx, Ly=L, Δy=Δx) -> NamedTuple
 
 Lateral pixel grid, set by `L` and `Δx`. By default, set for x and copied
 by y. Option to set `Ly` and `Δy` independently.
@@ -101,16 +101,16 @@ by y. Option to set `Ly` and `Δy` independently.
   x and y, Δx and Δx the computed resolution 2L/N, midx and midy the center's id, 
   and L and Ly the half-width of the window. 
 """
-function uniform_kxky_grid(; L::Real, Δx::Real, Ly::Real=L, Δy::Real=Δx)
+function uniform_xy_grid(; L::Real, Δx::Real, Ly::Real=L, Δy::Real=Δx)
     Lf, Lyf  = Float64(L), Float64(Ly)
     Δxf, Δyf = Float64(Δx), Float64(Δy)
     (Lf > 0 && Lyf > 0 && Δxf > 0 && Δyf > 0) ||
-        error("uniform_kxky_grid: L, Δx, Ly, Δy must all be positive.")
+        error("uniform_xy_grid: L, Δx, Ly, Δy must all be positive.")
 
     Nx = ceil(Int, 2Lf / Δxf)
     Ny = ceil(Int, 2Lyf / Δyf)
     (Nx >= 2 && Ny >= 2) ||
-        error("uniform_kxky_grid: derived grid too small (Nx=$Nx, Ny=$Ny) -- increase L or decrease Δx (and the y analogues).")
+        error("uniform_xy_grid: derived grid too small (Nx=$Nx, Ny=$Ny) -- increase L or decrease Δx (and the y analogues).")
 
     return (Nx=Nx, Ny=Ny, Δx=2Lf / Nx, Δy=2Lyf / Ny,
             midx=1 + fld(Nx, 2), midy=1 + fld(Ny, 2), L=Lf, Ly=Lyf)
@@ -119,7 +119,7 @@ end
 """
     grid_offsets(grid) -> (xs, ys)
 
-Physical pixel positions `x_i = (i - midx)·Δx`, `y_j = (j - midy)·Δy` of a `uniform_kxky_grid`.
+Physical pixel positions `x_i = (i - midx)·Δx`, `y_j = (j - midy)·Δy` of a `uniform_xy_grid`.
 """
 grid_offsets(grid::NamedTuple) = (Float64[(i - grid.midx) * grid.Δx for i in 1:grid.Nx],
                                   Float64[(j - grid.midy) * grid.Δy for j in 1:grid.Ny])

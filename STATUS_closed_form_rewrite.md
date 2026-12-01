@@ -267,7 +267,7 @@ The code now matches the write-up term by term:
 
 - `Source_projection_Berreman_xyz`: `J_Et = kt·Jz/(ϵzz·ω)`, `J_Ht = R2s·Jt − R2s·ϵtz·Jz/ϵzz` (no `−i`).
 - 2D weight `kρ·wρ·wφ/(4π²)` (was `iω·kρ·wρ·wφ/(8π³)`), 1D weight `i·wt/(2π)` (was `−wt·ω/(4π²)`).
-- `ez_local_density`: `Ez_local = −p_z/(ϵzz·Δz)` (was `i·p_z/(ϵzz·Δz)`), from the same Et-jump relation.
+- `ez_contact_term`: `Ez_local = −p_z/(ϵzz·Δz)` (was `i·p_z/(ϵzz·Δz)`), from the same Et-jump relation.
 - The box suite's copies of `Js`, `Ez_local` and the bulk-solve `J_Ht` sign follow.
 
 Results at ω = 2π are unchanged (all suites pass with the same errors), so existing λ = 1 caches, figures and the Gila comparison stand. New check [f] in the point suite: near-vacuum stack vs the analytic free-space dipole at ω = 2π, π, 1, 3.7, 1D and 2D, worst 8e-12.
@@ -396,9 +396,9 @@ Load everything with `include("ClosedForm.jl")`.
 | `StackResponses.jl` | `_R_cavity`, `_seed_from_sources`, `_cavity_resummation`, `_walk_stack`, `_cavity_transfer_columns` (→ `T^o`); `Modal_amp`/`Modal_amp_profile` (direct per-kt solve, the foundation test's reference). |
 | `SpectralSingularities.jl` | `kspace_features`: light lines, real-axis poles, cut-offs, `material_class`, `branch_points`. |
 | `QuadratureRules.jl` | Engine choice, `adaptive_kx_grid` (Gauss–Kronrod), `gl_rule`, graded panels, `build_kphi_grid`. |
-| `CurrentSheets.jl` | `Sheet`, uniform DFT grid (`uniform_kxky_grid`, `grid_offsets`, `padded_offsets`), `point_current_sheet`. |
+| `CurrentSheets.jl` | `Sheet`, uniform DFT grid (`uniform_xy_grid`, `grid_offsets`, `padded_offsets`), `point_current_sheet`. |
 | `SpectralCachedResponses.jl` | `CavityTransferCache1D` / `2D` (+ builders): `T^o`, `Q_src`, point seeds (`sb = −sib_raw`), mode field basis, `ϵ_src`. |
-| `SpectralIntegrals.jl` | Synthesis: `amplitude_at`, `direct_amplitude`, `interior_slab_at`, `ez_local_density`, `closed_form_G` (1D J0/J1/J2; 2D exact sum or NUFFT; `box_lateral`, `Δz_box`), `closed_form_pixel`, `box_lateral_factor`. |
+| `SpectralIntegrals.jl` | Synthesis: `amplitude_at`, `direct_amplitude`, `interior_slab_at`, `ez_contact_term`, `closed_form_G` (1D J0/J1/J2; 2D exact sum or NUFFT; `box_lateral`, `Δz_box`), `closed_form_pixel`, `box_lateral_factor`. |
 | `SpectralQuadratureGrids.jl` | Adaptive grids: `point_kx_grid` (1D, point), `point_kρ_grid_2d` and `box_kρ_grid` (2D, box-aware). |
 | `mod_Dipz_SemiAnalytical.jl` | Semi-analytical point-dipole model (vacuum/3-layer), kept only as an independent reference for the point validation. |
 | `ClosedForm.jl` | Loader. |

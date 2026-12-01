@@ -100,7 +100,7 @@ isfile(csv) || open(io -> println(io, "date,threads,stack,loss,size,Nx,Ny,Ns,nk�
 # warm-up (compilation) on a tiny case of every stack, not timed
 for (_, mk) in stacks
     st = mk(1e-1)
-    g = uniform_kxky_grid(L=0.25, Δx=1/8)
+    g = uniform_xy_grid(L=0.25, Δx=1/8)
     kρ, wρ, φ, wφ, _ = box_kρ_grid(st, ω, 2; box=(1/8, 1/8, 1/8), N_phi=8, rtol=1e-1, kρ_cap=50.0, ρ_far=0.25)
     c = build_cavity_transfer_2d(st, ω, 2, kρ, wρ, φ, wφ)
     z = planes(0.5, 1/8)
@@ -148,7 +148,7 @@ end
 for sz in size_order, δ in losses, (name, mk) in stacks
     st = mk(δ)
     p = sizes[sz]
-    g = uniform_kxky_grid(L=p.L, Δx=p.Δ)
+    g = uniform_xy_grid(L=p.L, Δx=p.Δ)
     src = 2
     obs = 1:length(st)
     zsrc = planes(st[src].d, p.Δ)

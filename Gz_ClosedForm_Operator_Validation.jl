@@ -47,7 +47,7 @@ passed = Dict{String,Bool}()
 Random.seed!(1)
 
 s = 1 / 16
-grid = uniform_kxky_grid(L=0.5, Δx=s)
+grid = uniform_xy_grid(L=0.5, Δx=s)
 xs, ys = [0.0, 0.13, -0.31], [0.0, 0.2]
 planes(d; shift=0.0) = collect(((1:round(Int, d / s)) .- 0.5 .+ shift) .* s)
 
@@ -155,7 +155,7 @@ end
 
 # ── [s] z skeletons ──
 println("[s] z skeletons vs dense blocks (τ = 1e-6)")
-let ss = 1 / 32, τ = 1e-6, gs = uniform_kxky_grid(L=0.25, Δx=1 / 32)
+let ss = 1 / 32, τ = 1e-6, gs = uniform_xy_grid(L=0.25, Δx=1 / 32)
     m_hyp = BiaxialMaterial(2.25 + 0.1im, 4.6 + 0.1im, -3.2 + 0.1im)
     pl(d) = collect(((1:round(Int, d / ss)) .- 0.5) .* ss)
     kwb = (box_lateral=(ss, ss), Δz_box=ss, lateral=:nufft, nufft_eps=1e-12)
@@ -206,7 +206,7 @@ println("[m] build / apply / memory, structured vs dense (iso box 2D, source lay
 stack_m = [lay(m_vac, 1.0), lay(m_gl, 1.0), lay(m_vac, 1.0)]
 sm = 1 / 32
 cm = c2d(stack_m, 2; Nφ=64, kmax=40.0)
-gm = uniform_kxky_grid(L=0.5, Δx=sm)
+gm = uniform_xy_grid(L=0.5, Δx=sm)
 zm = collect(((1:32) .- 0.5) .* sm)
 kwm = (box_lateral=(sm, sm), Δz_box=sm, lateral=:nufft)
 for structure in (:auto, :dense)

@@ -40,7 +40,7 @@ function reference_field(cache, grid, zobs, dips; kw...)
 end
 
 s = 1 / 16
-grid = uniform_kxky_grid(L=0.5, Δx=s)
+grid = uniform_xy_grid(L=0.5, Δx=s)
 
 # ── [a] padded assembly vs direct per-source reference ──
 println("[a] closed_form_field (padded FFT) vs Σ per-dipole closed_form_G at shifted offsets")

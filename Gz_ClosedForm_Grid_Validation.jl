@@ -26,7 +26,7 @@ m_vac = IsotropicMaterial(1.0 + 0.001im)
 m_gl  = IsotropicMaterial(2.25 + 0.05im)   # guided-mode poles ~0.1 wide: resolvable by the fixed references
 stack = [FlatOpticalLayer(m_vac, 1.0), FlatOpticalLayer(m_gl, 0.6), FlatOpticalLayer(m_vac, 1.0)]
 src, zbar = 2, 0.3
-grid = uniform_kxky_grid(L=0.5, Δx=0.1)
+grid = uniform_xy_grid(L=0.5, Δx=0.1)
 xs, ys = grid_offsets(grid)
 
 function dense_grid(Kmax)

@@ -17,7 +17,7 @@ dips = [Dipole_constructor(:z, ω, 0.0, 1.5, src),
         Dipole_constructor([1.0, 0.0, 0.5], ω, 0.4, 1.2, src; y=-0.2)]
 
 # 4. lateral grid, uniform source planes, observation depths per layer
-grid  = uniform_kxky_grid(L=1.0, Δx=0.1)
+grid  = uniform_xy_grid(L=1.0, Δx=0.1)
 z_src = collect(1.2:0.1:1.5)                # a dipole off these planes is snapped to the nearest one (with a message)
 z_obs = Dict(o => collect(0.05:0.1:stack[o].d) for o in 1:3)
 

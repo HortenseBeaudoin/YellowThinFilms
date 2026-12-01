@@ -57,7 +57,7 @@ struct ClosedFormGreen
     Ghat         :: Array{ComplexF64,5}
 end
 
-"Physical pixel offsets `x_i = (i − midx)·Δx`, `y_j = (j − midy)·Δy` of a `uniform_kxky_grid`."
+"Physical pixel offsets `x_i = (i − midx)·Δx`, `y_j = (j − midy)·Δy` of a `uniform_xy_grid`."
 grid_offsets(grid::NamedTuple) = (Float64[(i - grid.midx) * grid.Δx for i in 1:grid.Nx],
                                   Float64[(j - grid.midy) * grid.Δy for j in 1:grid.Ny])
 

@@ -43,7 +43,7 @@ m_gyr = GyrotropicMaterial(ComplexF64[2.1+0.1im 1.2im 0; -1.2im 2.1+0.1im 0; 0 0
 worst = Dict{String,Float64}()
 upd!(k, e) = (worst[k] = max(get(worst, k, 0.0), isnan(e) ? Inf : e))
 
-grid = uniform_kxky_grid(L=0.5, Δx=0.1)
+grid = uniform_xy_grid(L=0.5, Δx=0.1)
 xs, ys = grid_offsets(grid)
 φs, wφ = uniform_φ(48)
 
@@ -141,7 +141,7 @@ function Ψp_modal(nd; σb=-1)     # constant parts of the face ramps (Δz = 1)
     ab = SMatrix{2,3,ComplexF64}([σb * nd.sib[m, q] / (im * nd.md.Qb[m]) for m in 1:2, q in 1:3])
     return nd.md.Vf * af + nd.md.Vb * ab
 end
-Ezl(nd) = [0, 0, -1 / nd.ϵ[3, 3]]          # ez_local_density, Δz = 1
+Ezl(nd) = [0, 0, -1 / nd.ϵ[3, 3]]          # ez_contact_term, Δz = 1
 kts_test = [(0.7, 0.2), (3.1, -1.4), (9.0, 4.0), (25.0, -7.0)]
 
 println("[I1] Ψ_p vs −(iM)⁻¹Js: σ_b = −1 (and σ_b = +1 for contrast)")

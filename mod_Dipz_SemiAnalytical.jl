@@ -10,8 +10,6 @@ using LinearAlgebra
 using Bessels
 using FastGaussQuadrature
 
-@inline _isfinitec(z::Real)    = isfinite(z)
-@inline _isfinitec(z::Complex) = isfinite(real(z)) && isfinite(imag(z))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -124,7 +122,7 @@ function _kz_branch(k::ComplexF64, kx::Float64)
 
 
 function _finite_or_zero(z::ComplexF64)
-    return _isfinitec(z) ? z : 0.0 + 0.0im
+    return isfinite(z) ? z : zero(z)
 end
 
 

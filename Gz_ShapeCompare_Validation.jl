@@ -80,7 +80,7 @@ struct ShapeOperator
 end
 
 function build_operator(stack, src; box::Bool, nv=v, nrows=n, quick=false)
-    grid = uniform_kxky_grid(L=nv * px / 2, Δx=px, Ly=vy * px / 2, Δy=px)
+    grid = uniform_xy_grid(L=nv * px / 2, Δx=px, Ly=vy * px / 2, Δy=px)
     rows, _ = stack_rows(stack, stack[1].d / nrows)
     zobs = Dict(o => [z for (l, z) in rows if l == o] for o in 1:length(stack))
     ρ_max = 2 * hypot(grid.L, grid.Ly)               # largest source–observation offset on this grid

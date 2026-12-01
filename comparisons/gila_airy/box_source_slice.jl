@@ -57,7 +57,7 @@ function own_slice()
     p_own = SVector(p_phys[1], p_phys[2], -p_phys[3])
     dip = Dipole_constructor(p_own, ω, 0.0, z_src, 1; y = 0.0)          # layer 1: height above interface
     depth = [Float64(H_TOP) - h for h in heights()]                      # layer 1 obs: depth from its top
-    grid = uniform_kxky_grid(L = MID * sf, Δx = sf)
+    grid = uniform_xy_grid(L = MID * sf, Δx = sf)
     w = (1:N_LAT) .+ (grid.midx - MID)
 
     t0 = time()

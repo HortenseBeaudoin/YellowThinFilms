@@ -70,11 +70,113 @@ using FFTW
 using Printf
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  FFT plans: in place, over dims (1,2), threaded, cached per array size
+#  Constant and structures declaration
 # ─────────────────────────────────────────────────────────────────────────────
 const _PLANS = Dict{Tuple{Symbol,Tuple},Any}()
 const _PLAN_LOCK = ReentrantLock()
 
+"""
+    ZBlock(obs_layer, z_obs, kind, Lz, Tz, Hz, D, Ps, Po)
+
+One (source layer → observation layer) block. 
+
+# Fields
+- `obs_layer::Int`: observation layer id.
+- `z_obs::Vector{Float64}`: depth `z` of the observation plane.
+- `kind::Symbol`: :structured (Tz and Hz), :toeplitz_dense (Tz and D), :dense (D),
+  :skeleton (D + Ps and Po) or :toeplitz_skeleton (Tz + Ps and Po)
+- `Lz::Int`: length of the zero-padded z-axis grid for the Toeplitz/Hankel fft. 
+- `Tz::Union{Nothing,Array{ComplexF64,5}}`: Toeplitz `(Px, Py, Lz, 3, 3)` block, 
+  already FFT'd along z. 
+- `Hz::Union{Nothing,Array{ComplexF64,5}}`: Hankel `(Px, Py, Lz, 3, 3)` block, 
+  already FFT'd along z. 
+- `D::Union{Nothing,Array{ComplexF64,6}}`: dense `(Px, Py, 3, 3, Ns, No)` block, 
+  or `(Px, Py, 3, 3, R_s, R_o)` on the skeleton planes.
+- `Ps::Union{Nothing,Matrix{ComplexF64}}`: z-interpolation matrix of the source
+  side of the skeleton compression. 
+- `Po::Union{Nothing,Matrix{ComplexF64}}`: z-interpolation matrix of the observation
+  side of the skeleton compression. 
+
+Only the fields relevant to the `kind` are filled, see fields who accept
+`Nothing` value.
+"""
+struct ZBlock
+    obs_layer::Int
+    z_obs::Vector{Float64}
+    kind::Symbol
+    Lz::Int
+    Tz::Union{Nothing,Array{ComplexF64,5}}
+    Hz::Union{Nothing,Array{ComplexF64,5}}
+    D::Union{Nothing,Array{ComplexF64,6}}
+    Ps::Union{Nothing,Matrix{ComplexF64}}
+    Po::Union{Nothing,Matrix{ComplexF64}}
+end
+
+ZBlock(o, zo, kind, Lz, Tz, Hz, D) = ZBlock(o, zo, kind, Lz, Tz, Hz, D, nothing, nothing)
+
+"""
+    ZSkeleton(idx, P, err, pnorm, whole)
+
+Interpolative decomposition of one layer's z-exponential family on its planes,
+`F ≈ P·F[idx, :]` for the column of every quadrature node and mode.
+
+# Fields
+- `idx::Vector{Int}`: indices of the skeleton planes. 
+- `P::Matrix{ComplexF64}`: interpolation matrix `NxR`, with the weight of each 
+  skeleton plane in the reconstruction.
+- `err::Float64`: maximum interpolation error `max |F - P·F[idx, :]|`, checked 
+  on every node and mode. 
+- `pnorm::Float64`: spectral norm of P, `‖P‖₂`.
+- `whole::Bool`: `true` when the side is not compressed. 
+"""
+struct ZSkeleton
+    idx::Vector{Int}
+    P::Matrix{ComplexF64}
+    err::Float64
+    pnorm::Float64
+    whole::Bool
+end
+
+const _FAM_CHUNK = 8192
+
+"""
+    LayerGreenOperator(source_layer, grid, z_src, flip, blocks, kwargs, timings)
+
+Precomputed operator of one source layer. The source planes are ordered 
+by increasing cavity-frame depth `zpos`.
+
+# Fields
+- `source_layer::Int`: source layer id.
+- `grid::NamedTuple`: lateral real-space pixel grid, (Nx, Ny, Δx, Δy, midx, midy, L, Ly)`.
+- `z_src::Vector{Float64}`: depth `z` of the source plane.
+- `flip::Bool`: `true` if source planes are stored in reversed order. Applies only
+  when the source layer is layer 1. 
+- `blocks::Vector{ZBlock}`: (source layer → observation layer) block, see struct description.
+- `kwargs::NamedTuple`: bookkeeping of source type and size, lateral methods, structure, etc. 
+- `timings::Dict{Int,Float64}`: times the block construction, that is the `closed_form_G` 
+  evaluations, the FFTs and the Toeplitz + Hankel check where it applies.
+"""
+struct LayerGreenOperator
+    source_layer::Int
+    grid::NamedTuple
+    z_src::Vector{Float64}
+    flip::Bool
+    blocks::Vector{ZBlock}
+    kwargs::NamedTuple
+    timings::Dict{Int,Float64}
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Helper functions
+# ─────────────────────────────────────────────────────────────────────────────
+
+"""
+    _plan(kind, A)
+
+Lateral cached fft or ifft, depending on `kind`. Checks the key first, and
+only re-run in the case of a not already stored plan. Used later in 
+`_plan(:fft, J2) * J2` or `_plan(:bfft, E) * E`.  
+"""
 function _plan(kind::Symbol, A::Array{ComplexF64})
     lock(_PLAN_LOCK) do
         get!(_PLANS, (kind, size(A))) do
@@ -86,58 +188,12 @@ function _plan(kind::Symbol, A::Array{ComplexF64})
     end
 end
 
-# ─────────────────────────────────────────────────────────────────────────────
-#  Blocks
-# ─────────────────────────────────────────────────────────────────────────────
+#  G planes ──────────────────────────
 
 """
-One (source layer → observation layer) block. `kind`:
-`:structured` (`Tz`, `Hz` set), `:toeplitz_dense` (`Tz`, `D` set), `:dense` (`D` set),
-`:skeleton` (`D` on skeleton planes, `Ps` and/or `Po` set), `:toeplitz_skeleton`
-(`Tz`, and the scattered part as `:skeleton`).
-`Tz`/`Hz` are `(Px, Py, Lz, 3, 3)`, already FFT'd along z (with `1/Lz` and, for
-`Hz`, the output shift folded in). `D` is `(Px, Py, 3, 3, Ns, No)`, or
-`(Px, Py, 3, 3, R_s, R_o)` on the skeleton planes, with `D_full[.., i, j] ≈
-Σ_{q,p} Ps[i, q]·Po[j, p]·D[.., q, p]`; `Ps`/`Po` = `nothing` on a side kept whole.
-"""
-struct ZBlock
-    obs_layer :: Int
-    z_obs     :: Vector{Float64}
-    kind      :: Symbol
-    Lz        :: Int
-    Tz        :: Union{Nothing,Array{ComplexF64,5}}
-    Hz        :: Union{Nothing,Array{ComplexF64,5}}
-    D         :: Union{Nothing,Array{ComplexF64,6}}
-    Ps        :: Union{Nothing,Matrix{ComplexF64}}
-    Po        :: Union{Nothing,Matrix{ComplexF64}}
-end
-ZBlock(o, zo, kind, Lz, Tz, Hz, D) = ZBlock(o, zo, kind, Lz, Tz, Hz, D, nothing, nothing)
+    _ghat_planes(cache, obs_layer, zsrc, zos, grid) -> G(z, z')
 
-"""
-    LayerGreenOperator
-
-Precomputed operator of one source layer. `z_src` in the caller's order;
-internally the source planes are ordered by increasing cavity-frame depth
-`zpos` (`flip = true` for source layer 1, whose local `z` runs the other way).
-"""
-struct LayerGreenOperator
-    source_layer :: Int
-    grid         :: NamedTuple
-    z_src        :: Vector{Float64}
-    flip         :: Bool
-    blocks       :: Vector{ZBlock}
-    kwargs       :: NamedTuple
-    timings      :: Dict{Int,Float64}
-end
-
-# ─────────────────────────────────────────────────────────────────────────────
-#  Ĝ planes (lateral FFT of G on the padded offset grid)
-# ─────────────────────────────────────────────────────────────────────────────
-
-"""
-`Ĝ` of one source depth at observation depths `zos`, `(Px, Py, length(zos), 3, 3)`:
-`fft` over the padded offsets, centred → FFT-native shift as the sign `(−1)^(i+j)`,
-scaled by `1/(Px·Py)` (moments, not densities).
+`Ĝ` of one source depth at observation depths `zos`.
 """
 function _ghat_planes(cache, obs_layer, zsrc, zos, grid; terms=:all, kw...)
     xs, ys = padded_offsets(grid)
@@ -155,9 +211,9 @@ function _ghat_planes(cache, obs_layer, zsrc, zos, grid; terms=:all, kw...)
 end
 
 """
-Evaluates `Ĝ` for a list of `(source plane i, observation plane j) → slot` requests,
-grouped by source plane (one `closed_form_G` call, all its rows, per plane).
-`put!(slot, view)` stores each `(Px, Py, 3, 3)` result.
+    _fill_by_source!(put!, requests, cache, o, zsrc_int, zobs, grid) -> G
+
+Evaluates `Ĝ` for a list of `(source plane i, observation plane j)`.
 """
 function _fill_by_source!(put!, requests, cache, o, zsrc_int, zobs, grid; terms, kw...)
     bysrc = Dict{Int,Vector{Tuple{Int,Any}}}()
@@ -172,14 +228,13 @@ function _fill_by_source!(put!, requests, cache, o, zsrc_int, zobs, grid; terms,
     end
 end
 
-# ─────────────────────────────────────────────────────────────────────────────
-#  Structure detection and check
-# ─────────────────────────────────────────────────────────────────────────────
+#  Structure detection and check ──────────────────────────
 
 """
-Isotropic source layer (both modes share `Q`, so mode mixing at the interfaces is
-harmless), or uniaxial with the axis along z in an azimuthally symmetric stack
-(the interfaces never mix its ordinary and extraordinary modes).
+    _structured_by_media(cache) -> Bool
+
+Identifies isotropic source layer or uniaxial with the axis 
+along z in an azimuthally symmetric stack.
 """
 function _structured_by_media(cache)
     lay = cache.stack[cache.source_layer]
@@ -190,8 +245,9 @@ function _structured_by_media(cache)
 end
 
 """
-Numerical check of `G_scattered(z,z') = T(z'−z) + H(z'+z)` on a few pixels:
-`f(a,b) − f(a+δ,b+δ) − f(a−δ,b+δ) + f(a,b+2δ) = 0` on grid planes (cavity frame).
+    _check_structure(cache, zsrc_int, zobs, kw) -> Float64
+
+Numerical check of `G_scattered(z,z') = T(z'-z) + H(z'+z)` on a few pixels.
 Returns the relative residual, or `NaN` if the grids are too small to test.
 """
 function _check_structure(cache, zsrc_int, zobs, kw)
@@ -205,29 +261,13 @@ function _check_structure(cache, zsrc_int, zobs, kw)
     return norm(r) / max(norm(f(i0, j0)), 1e-300)
 end
 
-# ─────────────────────────────────────────────────────────────────────────────
-#  z skeletons (cross-layer and biaxial-scattered blocks)
-# ─────────────────────────────────────────────────────────────────────────────
+#  z skeletons ──────────────────────────
 
 """
-Interpolative decomposition of one layer's z-exponential family on its planes:
-`F ≈ P·F[idx, :]` for the column of EVERY quadrature node and mode, with
-`max |F − P·F[idx, :]| = err`. The entries of `F` are `e^{iQ·(distance into the
-layer)}`, all of modulus ≤ 1, so `err` bounds each node term absolutely. `idx`
-increasing, `P[idx, :] = I`, `pnorm = ‖P‖₂`. A side kept whole has `idx = 1:N`,
-`P = I` (`whole = true`).
+    _family_rows(Q, σ, c, z, r) -> Matrix{ComplexF64}
+
+Rows `e^{iQ_k(σ·z_j + c)}`, `k ∈ r`, as a `length(r) x N` block.
 """
-struct ZSkeleton
-    idx   :: Vector{Int}
-    P     :: Matrix{ComplexF64}
-    err   :: Float64
-    pnorm :: Float64
-    whole :: Bool
-end
-
-const _FAM_CHUNK = 8192
-
-"Rows `e^{iQ_k(σ·z_j + c)}`, `k ∈ r`, as a `length(r) × N` block (node × plane); underflow to exact 0."
 function _family_rows(Q::Vector{ComplexF64}, σ::Float64, c::Float64, z::Vector{Float64}, r)
     A = Matrix{ComplexF64}(undef, length(r), length(z))
     @inbounds for (j, zj) in enumerate(z), (m, k) in enumerate(r)
@@ -237,12 +277,19 @@ function _family_rows(Q::Vector{ComplexF64}, σ::Float64, c::Float64, z::Vector{
     return A
 end
 
-"The `(term, node range)` chunks of the family `fam = [(Q, σ, c), ...]`."
+"""
+    _family_chunks(fam) -> (term, node range)
+
+The `(term, node range)` chunks of the family `fam = [(Q, σ, c), ...]`.
+"""
 _family_chunks(fam) = [(t, r) for (t, (Q, _, _)) in enumerate(fam) for r in Iterators.partition(eachindex(Q), _FAM_CHUNK)]
 
 """
-`op(acc, A)` folded over every `(chunk × N)` row block `A` of the family, one
-accumulator per task from `init()`, threaded over chunks; returns the accumulators.
+    _fold_chunks(op, init, fam, z) -> Vector
+
+Threaded streaming reduction over the row blocks of `Fᵀ` (nodes x planes). Every
+chunk of `_family_chunks(fam)` is built with `_family_rows` and folded as
+`acc = op(acc, A)`, never holding the full matrix. 
 """
 function _fold_chunks(op, init, fam, z)
     chunks = _family_chunks(fam)
@@ -259,7 +306,12 @@ function _fold_chunks(op, init, fam, z)
     return accs
 end
 
-"Distinct finite non-zero values of node arrays (of numbers or 2-vectors); invalid nodes are 0."
+"""
+    _qlist(xs...) -> Vector{ComplexF64}
+
+Distinct finite non-zero values of node arrays (of numbers or 2-vectors). 
+Invalid nodes are set to 0.
+"""
 function _qlist(xs...)
     v = ComplexF64[]
     for x in xs, q in x, e in q
@@ -269,7 +321,7 @@ function _qlist(xs...)
 end
 
 """
-    _zskeleton(z, fam; tol, whole_frac=0.8) -> ZSkeleton
+    _zskeleton(z, fam) -> ZSkeleton
 
 `fam`: family terms `(Q, σ, c)`, one column `e^{iQ(σz + c)}` per entry of `Q`.
 Streaming QR of `Fᵀ` (nodes × planes) down to its `N × N` factor `R` (`Fᵀ = Q₀R`:
@@ -343,6 +395,116 @@ function _src_family(Qf, Qb, d, s)
     return fam
 end
 
+#  Build operator and pairs ──────────────────────────
+
+"""
+    _uniform_step(z)
+
+Checks if the z grid is uniform, throws an error if not.
+"""
+_uniform_step(z::AbstractVector) = length(z) == 1 ? 0.0 :
+    (Δ = (z[end] - z[1]) / (length(z) - 1);
+     maximum(abs(z[k] - (z[1] + (k - 1) * Δ)) for k in eachindex(z)) <= 1e-9 * max(abs(Δ), 1.0) ||
+         error("build_layer_operator: z grids must be uniform"); Δ)
+
+"""
+    _toeplitz_pair(m, Ns, No)
+
+Representative `(i, j)` with `j - i = m` (Toeplitz) on `1:Ns x 1:No`, 
+preferring source planes 1 and Ns.
+"""
+function _toeplitz_pair(m, Ns, No)
+    m >= 0 && return (1, m + 1)
+    (1 <= Ns + m <= No) && return (Ns, Ns + m)
+    return (1 - m, 1)
+end
+
+"""
+    _hankel_pair(s, Ns, No)
+
+Representative `(i, j)` with `i + j - 2 = s` (Hankel) on `1:Ns x 1:No`.
+"""
+function _hankel_pair(s, Ns, No)
+    s + 1 <= No && return (1, s + 1)
+    (1 <= s + 2 - Ns <= No) && return (Ns, s + 2 - Ns)
+    return (s + 2 - No, No)
+end
+
+_zlen(Ns, No) = nextprod([2, 3, 5], Ns + No - 1)
+
+"""
+    _toeplitz_z(cache, o, zs, zo, grid, Ns, No, Lz)
+
+Toeplitz planes `m = -(Ns-1):(No-1)` at circular z-slots `mod(m, Lz)`, FFT'd along z, `/Lz`.
+"""
+function _toeplitz_z(cache, o, zs, zo, grid, Ns, No, Lz; terms, kw...)
+    Px, Py = _padded_size(grid)
+    A = zeros(ComplexF64, Px, Py, Lz, 3, 3)
+    reqs = [(_toeplitz_pair(m, Ns, No)..., mod(m, Lz) + 1) for m in -(Ns - 1):(No - 1)]
+    _fill_by_source!((slot, v) -> (A[:, :, slot, :, :] .= v), reqs, cache, o, zs, zo, grid; terms=terms, kw...)
+    _zfft!(A)
+    A ./= Lz
+    return A
+end
+
+function _zfft!(A::Array{ComplexF64,5})
+    FFTW.set_num_threads(Threads.nthreads())
+    fft!(A, 3)
+end
+
+function _structured_block(cache, o, zs, zo, grid, Ns, No; kw...)
+    Lz = _zlen(Ns, No)
+    Tz = _toeplitz_z(cache, o, zs, zo, grid, Ns, No, Lz; terms=:toeplitz, kw...)
+    # Hankel planes s = 0:(Ns+No−2) at z-slot s; the reversed-source convolution lands at
+    # s' = j0 + Ns − 1, shifted back by −(Ns−1): fold e^{+2πik(Ns−1)/Lz} into the spectrum.
+    Px, Py = _padded_size(grid)
+    Hz = zeros(ComplexF64, Px, Py, Lz, 3, 3)
+    reqs = [(_hankel_pair(sidx, Ns, No)..., sidx + 1) for sidx in 0:(Ns + No - 2)]
+    _fill_by_source!((slot, v) -> (Hz[:, :, slot, :, :] .= v), reqs, cache, o, zs, zo, grid; terms=:hankel, kw...)
+    _zfft!(Hz)
+    for k in 1:Lz
+        Hz[:, :, k, :, :] .*= cis(2π * (k - 1) * (Ns - 1) / Lz) / Lz
+    end
+    return ZBlock(o, zo, :structured, Lz, Tz, Hz, nothing)
+end
+
+function _dense_planes(cache, o, zs, zo, grid, Ns, No; terms, kw...)
+    Px, Py = _padded_size(grid)
+    D = Array{ComplexF64,6}(undef, Px, Py, 3, 3, Ns, No)
+    reqs = [(i, j, (i, j)) for i in 1:Ns for j in 1:No]
+    _fill_by_source!((slot, v) -> (D[:, :, :, :, slot[1], slot[2]] .= v), reqs, cache, o, zs, zo, grid; terms=terms, kw...)
+    return D
+end
+
+"""
+`D` of one block, on the skeleton planes of each side that is not kept whole:
+`(D, Ps, Po, skeletal)`; `skeletal = false` (full `D`, both `nothing`) without
+skeletons or with both sides whole.
+"""
+function _planes_maybe_skeleton(cache, o, zs, zo, grid, Ns, No, sk; terms, kw...)
+    (sk === nothing || (sk.src.whole && sk.obs[o].whole)) &&
+        return _dense_planes(cache, o, zs, zo, grid, Ns, No; terms=terms, kw...), nothing, nothing, false
+    s_, o_ = sk.src, sk.obs[o]
+    D = _dense_planes(cache, o, zs[s_.idx], zo[o_.idx], grid, length(s_.idx), length(o_.idx); terms=terms, kw...)
+    return D, s_.whole ? nothing : s_.P, o_.whole ? nothing : o_.P, true
+end
+
+function _dense_block(cache, o, zs, zo, grid, Ns, No, sk=nothing; terms, kw...)
+    D, Ps, Po, skl = _planes_maybe_skeleton(cache, o, zs, zo, grid, Ns, No, sk; terms=terms, kw...)
+    return ZBlock(o, zo, skl ? :skeleton : :dense, 0, nothing, nothing, D, Ps, Po)
+end
+
+function _toeplitz_dense_block(cache, o, zs, zo, grid, Ns, No, sk=nothing; kw...)
+    Lz = _zlen(Ns, No)
+    Tz = _toeplitz_z(cache, o, zs, zo, grid, Ns, No, Lz; terms=:direct, kw...)
+    D, Ps, Po, skl = _planes_maybe_skeleton(cache, o, zs, zo, grid, Ns, No, sk; terms=:scattered, kw...)
+    return ZBlock(o, zo, skl ? :toeplitz_skeleton : :toeplitz_dense, Lz, Tz, nothing, D, Ps, Po)
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  z skeletons (cross-layer and biaxial-scattered blocks)
+# ─────────────────────────────────────────────────────────────────────────────
+
 """
     z_skeletons(Qsrc, Qobs, stack, s, zs_int, zobs, layers; tol) -> (src=ZSkeleton, obs=Dict)
 
@@ -403,31 +565,12 @@ end
 #  Build
 # ─────────────────────────────────────────────────────────────────────────────
 
-_uniform_step(z::AbstractVector) = length(z) == 1 ? 0.0 :
-    (Δ = (z[end] - z[1]) / (length(z) - 1);
-     maximum(abs(z[k] - (z[1] + (k - 1) * Δ)) for k in eachindex(z)) <= 1e-9 * max(abs(Δ), 1.0) ||
-         error("build_layer_operator: z grids must be uniform"); Δ)
-
-"Representative `(i, j)` with `j − i = m` (Toeplitz) on `1:Ns × 1:No`, preferring source planes 1 and Ns."
-function _toeplitz_pair(m, Ns, No)
-    m >= 0 && return (1, m + 1)
-    (1 <= Ns + m <= No) && return (Ns, Ns + m)
-    return (1 - m, 1)
-end
-
-"Representative `(i, j)` with `i + j − 2 = s` (Hankel) on `1:Ns × 1:No`."
-function _hankel_pair(s, Ns, No)
-    s + 1 <= No && return (1, s + 1)
-    (1 <= s + 2 - Ns <= No) && return (Ns, s + 2 - Ns)
-    return (s + 2 - No, No)
-end
-
 """
     build_layer_operator(cache, grid, z_src, z_obs_by_layer; structure=:auto, check=true, kwargs...)
         -> LayerGreenOperator
 
 `cache`: the source layer's `CavityTransferCache1D`/`2D`, built with every
-observation layer among its `obs_layers`. `grid`: a `uniform_kxky_grid`.
+observation layer among its `obs_layers`. `grid`: a `uniform_xy_grid`.
 `z_src`: the uniform source planes (local depths, as `Dipole.z`).
 `z_obs_by_layer[o]`: the uniform observation planes of layer `o` (local depths).
 For the structured same-layer form the source and observation steps must be
@@ -559,73 +702,6 @@ function build_layer_operator_grouped(stack::Vector{<:AbstractLayer}, ω::Real, 
         end
     end
     return op, t_cache, t_build
-end
-
-_zlen(Ns, No) = nextprod([2, 3, 5], Ns + No - 1)
-
-"Toeplitz planes `m = −(Ns−1):(No−1)` at circular z-slots `mod(m, Lz)`, FFT'd along z, `/Lz`."
-function _toeplitz_z(cache, o, zs, zo, grid, Ns, No, Lz; terms, kw...)
-    Px, Py = _padded_size(grid)
-    A = zeros(ComplexF64, Px, Py, Lz, 3, 3)
-    reqs = [(_toeplitz_pair(m, Ns, No)..., mod(m, Lz) + 1) for m in -(Ns - 1):(No - 1)]
-    _fill_by_source!((slot, v) -> (A[:, :, slot, :, :] .= v), reqs, cache, o, zs, zo, grid; terms=terms, kw...)
-    _zfft!(A)
-    A ./= Lz
-    return A
-end
-
-function _zfft!(A::Array{ComplexF64,5})
-    FFTW.set_num_threads(Threads.nthreads())
-    fft!(A, 3)
-end
-
-function _structured_block(cache, o, zs, zo, grid, Ns, No; kw...)
-    Lz = _zlen(Ns, No)
-    Tz = _toeplitz_z(cache, o, zs, zo, grid, Ns, No, Lz; terms=:toeplitz, kw...)
-    # Hankel planes s = 0:(Ns+No−2) at z-slot s; the reversed-source convolution lands at
-    # s' = j0 + Ns − 1, shifted back by −(Ns−1): fold e^{+2πik(Ns−1)/Lz} into the spectrum.
-    Px, Py = _padded_size(grid)
-    Hz = zeros(ComplexF64, Px, Py, Lz, 3, 3)
-    reqs = [(_hankel_pair(sidx, Ns, No)..., sidx + 1) for sidx in 0:(Ns + No - 2)]
-    _fill_by_source!((slot, v) -> (Hz[:, :, slot, :, :] .= v), reqs, cache, o, zs, zo, grid; terms=:hankel, kw...)
-    _zfft!(Hz)
-    for k in 1:Lz
-        Hz[:, :, k, :, :] .*= cis(2π * (k - 1) * (Ns - 1) / Lz) / Lz
-    end
-    return ZBlock(o, zo, :structured, Lz, Tz, Hz, nothing)
-end
-
-function _dense_planes(cache, o, zs, zo, grid, Ns, No; terms, kw...)
-    Px, Py = _padded_size(grid)
-    D = Array{ComplexF64,6}(undef, Px, Py, 3, 3, Ns, No)
-    reqs = [(i, j, (i, j)) for i in 1:Ns for j in 1:No]
-    _fill_by_source!((slot, v) -> (D[:, :, :, :, slot[1], slot[2]] .= v), reqs, cache, o, zs, zo, grid; terms=terms, kw...)
-    return D
-end
-
-"""
-`D` of one block, on the skeleton planes of each side that is not kept whole:
-`(D, Ps, Po, skeletal)`; `skeletal = false` (full `D`, both `nothing`) without
-skeletons or with both sides whole.
-"""
-function _planes_maybe_skeleton(cache, o, zs, zo, grid, Ns, No, sk; terms, kw...)
-    (sk === nothing || (sk.src.whole && sk.obs[o].whole)) &&
-        return _dense_planes(cache, o, zs, zo, grid, Ns, No; terms=terms, kw...), nothing, nothing, false
-    s_, o_ = sk.src, sk.obs[o]
-    D = _dense_planes(cache, o, zs[s_.idx], zo[o_.idx], grid, length(s_.idx), length(o_.idx); terms=terms, kw...)
-    return D, s_.whole ? nothing : s_.P, o_.whole ? nothing : o_.P, true
-end
-
-function _dense_block(cache, o, zs, zo, grid, Ns, No, sk=nothing; terms, kw...)
-    D, Ps, Po, skl = _planes_maybe_skeleton(cache, o, zs, zo, grid, Ns, No, sk; terms=terms, kw...)
-    return ZBlock(o, zo, skl ? :skeleton : :dense, 0, nothing, nothing, D, Ps, Po)
-end
-
-function _toeplitz_dense_block(cache, o, zs, zo, grid, Ns, No, sk=nothing; kw...)
-    Lz = _zlen(Ns, No)
-    Tz = _toeplitz_z(cache, o, zs, zo, grid, Ns, No, Lz; terms=:direct, kw...)
-    D, Ps, Po, skl = _planes_maybe_skeleton(cache, o, zs, zo, grid, Ns, No, sk; terms=:scattered, kw...)
-    return ZBlock(o, zo, skl ? :toeplitz_skeleton : :toeplitz_dense, Lz, Tz, nothing, D, Ps, Po)
 end
 
 # ─────────────────────────────────────────────────────────────────────────────

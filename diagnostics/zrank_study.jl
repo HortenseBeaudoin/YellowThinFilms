@@ -136,7 +136,7 @@ function analyse(label, Ms::Matrix{<:AbstractMatrix}, kab, kmax_prop, Δ; plane_
     end
 end
 
-g = uniform_kxky_grid(L=L, Δx=Δ)
+g = uniform_xy_grid(L=L, Δx=Δ)
 Px, Py = GO._padded_size(g)
 zs = planes(0.5, Δ)
 @printf("Δ = %.4f (cubic voxel), %d×%d px (padded %d×%d), Ns = No = %d, threads %d\n", Δ, g.Nx, g.Ny, Px, Py, length(zs), Threads.nthreads())
