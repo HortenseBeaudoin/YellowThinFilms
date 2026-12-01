@@ -7,7 +7,6 @@ using LinearAlgebra, StaticArrays
 using ..LayeredMaterials
 import ..LayeredMaterials: _layer_μ
 
-
 # ─────────────────────────────────────────────────────────────────────────────
 #  Constant and structures declaration
 # ─────────────────────────────────────────────────────────────────────────────
@@ -16,8 +15,6 @@ const R2s = SMatrix{2,2,Int}(0, -1, 1, 0)
 
 const R4s = SMatrix{4,4,Float64}(0,0,0,1, 0,0,-1,0, 0,-1,0,0, 1,0,0,0)
 
-
-# Modes related definitions
 const _Modes = Tuple{SMatrix{4,2,ComplexF64,8}, SMatrix{4,2,ComplexF64,8}, SVector{2,ComplexF64}}
 
 """
@@ -166,7 +163,6 @@ function _berreman_core(ϵ, μ, ω, k)
     return Matrix(Bs)
 end
 
-# TODO check the return type of Vs MMatrix{4,2,ComplexF64}
 """
     _eigen_QV(layer, ω, kx, ky) -> (SVector{4,ComplexF64}, SMatrix{4,4,ComplexF64})
     _eigen_QV(ϵ::AbstractMaterial, μ::AbstractMaterial, ω::Number, kx::Number, ky::Number)

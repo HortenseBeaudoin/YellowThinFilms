@@ -258,7 +258,7 @@ function real_axis_poles(stack::Vector{<:AbstractLayer}, ω::Real, source_layer:
             for _ in 1:60
                 (b - a) <= 1e-12 * b && break
                 if fc >= fd; b, d, fd = d, c, fc; c = b - g * (b - a); fc = f(c, φ)
-                else;        a, c, fc = c, d, fd; d = a + g * (b - a); fd = f(d, φ)
+                else; a, c, fc = c, d, fd; d = a + g * (b - a); fd = f(d, φ)
                 end
             end
             q = (a + b) / 2; P = max(f(q, φ), exp(y[i]))
@@ -329,7 +329,6 @@ function _pole_track_η(poles, φ_scan)
     end
     return η
 end
-
 
 """
     kspace_features(stack, ω, source_layer; h_min) -> NamedTuple

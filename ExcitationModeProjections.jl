@@ -18,7 +18,7 @@ const _Jt_cols_unit = SMatrix{2,3,ComplexF64}(1,0, 0,1, 0,0)
 const _Jz_row_unit  = SVector{3,ComplexF64}(0,0,1)
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  Source projection and normalization
+#  Core functions
 # ─────────────────────────────────────────────────────────────────────────────
 
 """

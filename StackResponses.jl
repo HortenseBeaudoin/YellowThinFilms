@@ -7,10 +7,8 @@ import ..LayeredMaterials: AbstractLayer
 import ..BerremanModes: Modes, Modes_Stack
 import ..ScatteringMatrices: ScatteringM, _SProp, _Redheffer, S_all_ingredients, S_all_Matrix
 
-
 using LinearAlgebra
 using StaticArrays
-
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  Constant and structures declaration
@@ -72,9 +70,10 @@ const _E₊ = SMatrix{2,4,ComplexF64}(1,0, 0,1, 0,0, 0,0)
 const _E₋ = SMatrix{2,4,ComplexF64}(0,0, 0,0, 1,0, 0,1)
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  Cavity solve functions
+#  Core functions
 # ─────────────────────────────────────────────────────────────────────────────
 
+# The two following functions handle the cavity solve portion of the response
 """
     _R_cavity(stack, layer, modes, Sall, Sint) -> (RL, RR, RR_right, Qf, Qb, d)
 
@@ -126,10 +125,8 @@ function _cavity_resummation(S₊::StaticArray, S₋::StaticArray,
     return F⁺, F⁻
 end
 
-# ─────────────────────────────────────────────────────────────────────────────
-#  Core functions
-# ─────────────────────────────────────────────────────────────────────────────
-
+# The two following functions process the answer of the full stack from the
+# cavity solve results, ultimately returning T
 """
     _walk_stack(stack, layer, F⁺, F⁻, RL, RR_right, modes, Sall, Sint; tol, layers) -> (Ef_tot, Eb_tot)
 
@@ -292,6 +289,7 @@ function _cavity_transfer_columns(stack::Vector{<:AbstractLayer}, layer::Int,
     return T
 end
 
+# The two following functions are for single plane wave illumination
 """
     plane_wave_amp(stack, modes, Sall, Sint, a; side=:top, obs_layers=1:N, include_incident=true, tol=1E-8) -> Dict{Int,ModalAmp{ComplexF64}}
     plane_wave_amp(stack, ω, kt, a; kwargs...)
@@ -327,7 +325,7 @@ function plane_wave_amp(stack::Vector{<:AbstractLayer}, modes::Vector{<:Modes},
     length(a) == 2 || error("plane_wave_amp: `a` must hold the 2 incident modal amplitudes (got $(length(a)))")
     a2 = SVector{2,ComplexF64}(a[1], a[2])
     z2 = zero(a2)
-    layer, u = side === :top    ? (1, vcat(a2, z2)) :
+    layer, u = side === :top ? (1, vcat(a2, z2)) :
                side === :bottom ? (N, vcat(z2, a2)) :
                error("plane_wave_amp: side must be :top or :bottom (got :$side)")
 

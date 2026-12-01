@@ -3,7 +3,7 @@ module CurrentSheets
 export Sheet, uniform_kxky_grid, point_current_sheet, grid_offsets, padded_offsets
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  Constant and structures declaration
+#  Current Sheet
 # ─────────────────────────────────────────────────────────────────────────────
 
 """
@@ -25,10 +25,49 @@ end
 Sheet(J::AbstractArray{<:Number,3}, z::Real) =
     Sheet(ComplexF64.(J), Float64(z))
 
+"""
+    point_current_sheet(grid, z, points) -> Sheet
+
+Build a current `Sheet` from point moments. Each point is snapped 
+to the nearest pixel of `grid`.
+
+# Arguments
+- `grid::NamedTuple`: a uniform in-plane grid.
+- `z::Real`: local depth `z` of the sheet.
+- `points::AbstractVector`: a vector of a single of multiple `(x, y, p)`, 
+  where `p` is a 3-vector or `:x`/`:y`/`:z`. Points on the same pixel are summed.
+
+# Returns
+- `Sheet`: current density sheet at depth `z`.
+"""
+function point_current_sheet(grid::NamedTuple, z::Real, points::AbstractVector)
+    J = zeros(ComplexF64, grid.Nx, grid.Ny, 3)
+    for (x, y, p) in points
+        i, j = _nearest_node_index(grid, x, y)
+        J[i, j, :] .+= _point_moment_vec(p) ./ (grid.Δx * grid.Δy)
+    end
+    return Sheet(J, z)
+end    
+
 # ─────────────────────────────────────────────────────────────────────────────
 #  Helper functions
 # ─────────────────────────────────────────────────────────────────────────────
 
+"""
+    _point_moment_vec(p::AbstractVector)
+    _point_moment_vec(p::Symbol)
+
+Makes sure that a source moment is complex.
+"""
+_point_moment_vec(p::AbstractVector) = ComplexF64.(p)
+_point_moment_vec(p::Symbol) =
+    p === :x ? ComplexF64[1, 0, 0] :
+    p === :y ? ComplexF64[0, 1, 0] :
+    p === :z ? ComplexF64[0, 0, 1] :
+    error("point_current_sheet: unknown moment symbol $p (expected :x, :y or :z)")
+
+# The following helper functions are related to the construction and handling of the
+# in-plane uniform grid, the snapping to it, its padding, etc. 
 """
     _nearest_node_index(grid, x, y) -> (i, j)
 
@@ -46,18 +85,6 @@ function _nearest_node_index(grid::NamedTuple, x::Real, y::Real)
     end
     return i, j
 end
-
-# Makes sure that source moment is complex
-_point_moment_vec(p::AbstractVector) = ComplexF64.(p)
-_point_moment_vec(p::Symbol) =
-    p === :x ? ComplexF64[1, 0, 0] :
-    p === :y ? ComplexF64[0, 1, 0] :
-    p === :z ? ComplexF64[0, 0, 1] :
-    error("point_current_sheet: unknown moment symbol $p (expected :x, :y or :z)")
-
-# ─────────────────────────────────────────────────────────────────────────────
-#  Core functions
-# ─────────────────────────────────────────────────────────────────────────────
 
 """
     uniform_kxky_grid(; L, Δx, Ly=L, Δy=Δx) -> NamedTuple
@@ -92,52 +119,28 @@ end
 """
     grid_offsets(grid) -> (xs, ys)
 
-Physical pixel positions `x_i = (i − midx)·Δx`, `y_j = (j − midy)·Δy` of a `uniform_kxky_grid`.
+Physical pixel positions `x_i = (i - midx)·Δx`, `y_j = (j - midy)·Δy` of a `uniform_kxky_grid`.
 """
 grid_offsets(grid::NamedTuple) = (Float64[(i - grid.midx) * grid.Δx for i in 1:grid.Nx],
                                   Float64[(j - grid.midy) * grid.Δy for j in 1:grid.Ny])
 
-"Padded transform size `(Px, Py) = (2Nx, 2Ny)` of `grid`: room for every source–observation offset."
+"""
+    _padded_size(grid::NamedTuple) -> (2Nx, 2Ny)
+
+Padded transform size `(Px, Py) = (2Nx, 2Ny)` of `grid`.
+"""
 _padded_size(grid::NamedTuple) = (2 * grid.Nx, 2 * grid.Ny)
 
 """
     padded_offsets(grid) -> (xs, ys)
 
-The `2Nx × 2Ny` lateral offsets `G` is sampled on for an exact linear (not
-circular) convolution, centred and ascending (`xs[1 + Nx] = 0`), as
-`closed_form_G` (and its NUFFT path) want them. They cover every
-source–observation offset of `grid`, `−(Nx−1)…(Nx−1)` pixels, plus one unused
-row `−Nx`.
+The `2Nx x 2Ny` lateral offsets `G` is sampled on, the padded grid for
+exact circular convolution. 
 """
 function padded_offsets(grid::NamedTuple)
     Px, Py = _padded_size(grid)
     return (Float64[(i - (1 + Px ÷ 2)) * grid.Δx for i in 1:Px],
             Float64[(j - (1 + Py ÷ 2)) * grid.Δy for j in 1:Py])
 end
-
-"""
-    point_current_sheet(grid, z, points) -> Sheet
-
-Build a current `Sheet` from point moments. Each point is snapped 
-to the nearest pixel of `grid`.
-
-# Arguments
-- `grid::NamedTuple`: a uniform in-plane grid.
-- `z::Real`: local depth `z` of the sheet.
-- `points::AbstractVector`: a vector of a single of multiple `(x, y, p)`, 
-  where `p` is a 3-vector or `:x`/`:y`/`:z`. Points on the same pixel are summed.
-
-# Returns
-- `Sheet`: current density sheet at depth `z`.
-"""
-function point_current_sheet(grid::NamedTuple, z::Real, points::AbstractVector)
-    J = zeros(ComplexF64, grid.Nx, grid.Ny, 3)
-    for (x, y, p) in points
-        i, j = _nearest_node_index(grid, x, y)
-        J[i, j, :] .+= _point_moment_vec(p) ./ (grid.Δx * grid.Δy)
-    end
-    return Sheet(J, z)
-end
-
 
 end

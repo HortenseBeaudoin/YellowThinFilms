@@ -74,7 +74,6 @@ Grading depth from rtol, only used in the adaptive engine.
 """
 _grade_for(rtol) = min(50, ceil(Int, 2 * log2(10 / Float64(rtol))))
 
-
 # ─────────────────────────────────────────────────────────────────────────────
 #  Core functions
 # ─────────────────────────────────────────────────────────────────────────────

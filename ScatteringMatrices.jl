@@ -9,7 +9,6 @@ import ..BerremanModes: Modes
 using LinearAlgebra
 using StaticArrays
 
-
 # ─────────────────────────────────────────────────────────────────────────────
 #  Constant and structures declaration
 # ─────────────────────────────────────────────────────────────────────────────
@@ -107,7 +106,6 @@ function _Redheffer(S1::SMatrix{4,4}, S2::SMatrix{4,4})
 
     return vcat(hcat(S_11, S_12), hcat(S_21, S_22))
 end
-
 
 """
     S_all_ingredients(stack::Vector{<:AbstractLayer}, modes::Vector{<:Modes}) -> (Sint, Sprop)

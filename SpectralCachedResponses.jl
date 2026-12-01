@@ -28,11 +28,11 @@ abstract type AbstractCavityTransferCache end
 #  Helper functions
 # ─────────────────────────────────────────────────────────────────────────────
 
-
-@inline _isfinitec(z::Complex) = isfinite(real(z)) && isfinite(imag(z))
-@inline _allfinite(A) = all(_isfinitec, A)
+@inline _allfinite(A) = all(isfinite, A)
 
 """
+    _mode_field_eps(layer::AbstractLayer)
+
 ϵ-derived quantities for Ez computation (`ϵzt`, `ϵzz`).
 """
 function _mode_field_eps(layer::AbstractLayer)
@@ -41,6 +41,8 @@ function _mode_field_eps(layer::AbstractLayer)
 end
 
 """
+    _mode_field_core(ϵzt, ϵzz, modes, ω, kvec, dir, m)
+
 Mode field `(Ex, Ey, Ez)` and `kz` of mode `m` in direction `dir ∈ (:f,:b)`.
 `Ez` is built from the mode vector only. 
 """
@@ -65,6 +67,8 @@ function _mode_field_core(ϵzt::SVector{2,ComplexF64}, ϵzz::ComplexF64,
 end
 
 """
+    _obs_basis(dims::Int...)
+
 Per-observation-layer mode field basis on a node set. `Nkx2` matrices
 (node, mode): `Exf,Eyf,Ezf,Exb,Eyb,Ezb` and the obs layer's own `KZf,KZb`.
 No fixed size, depends on the number of observation layers. 
@@ -75,6 +79,8 @@ function _obs_basis(dims::Int...)
 end
 
 """
+    _fill_obs_basis!(B, k, layer, modes, ω, kvec)
+
 Fills a basis for a given kₜ and observation layer.
 """
 function _fill_obs_basis!(B, k, layer::AbstractLayer, modes::Modes, ω::Float64,
@@ -83,7 +89,7 @@ function _fill_obs_basis!(B, k, layer::AbstractLayer, modes::Modes, ω::Float64,
     for m in 1:2
         exf, eyf, ezf, kzf = _mode_field_core(ϵzt, ϵzz, modes, ω, kvec, :f, m)
         exb, eyb, ezb, kzb = _mode_field_core(ϵzt, ϵzz, modes, ω, kvec, :b, m)
-        all(_isfinitec, (exf, eyf, ezf, exb, eyb, ezb, kzf, kzb)) || continue
+        all(isfinite, (exf, eyf, ezf, exb, eyb, ezb, kzf, kzb)) || continue
         B.Exf[k..., m] = exf; B.Eyf[k..., m] = eyf; B.Ezf[k..., m] = ezf
         B.Exb[k..., m] = exb; B.Eyb[k..., m] = eyb; B.Ezb[k..., m] = ezb
         B.KZf[k..., m] = kzf; B.KZb[k..., m] = kzb
@@ -231,10 +237,7 @@ function build_cavity_transfer_1d(stack::Vector{<:AbstractLayer}, ω::Real, sour
                                  basis, d_obs, ϵ_src)
 end
 
-
-# ─────────────────────────────────────────────────────────────────────────────
-#  2D cache: (kρ, φ) nodes -- box on any medium, point on biaxial/gyrotropic
-# ─────────────────────────────────────────────────────────────────────────────
+#  2D cache: (kρ, φ) nodes, box on any medium, point on biaxial/gyrotropic
 
 """
     CavityTransferCache2D(stack, ω, source_layer, obs_layers, kρ_nodes, wρ_nodes, phi_nodes,

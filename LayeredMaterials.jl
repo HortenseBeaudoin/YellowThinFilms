@@ -5,7 +5,6 @@ export AbstractLayer, FlatOpticalLayer, FlatLayer
 
 using LinearAlgebra, StaticArrays
 
-
 # ─────────────────────────────────────────────────────────────────────────────
 #  Materials
 # ─────────────────────────────────────────────────────────────────────────────
@@ -16,7 +15,6 @@ Base.eltype(m::AbstractMaterial) = eltype(m.ϵ)
 Base.getindex(m::AbstractMaterial, I...) = getindex(m.ϵ, I...)
 Base.size(::AbstractMaterial) = (3, 3)
 Base.size(::AbstractMaterial, d) = d in (1, 2) ? 3 : 1
-
 
 """
     IsotropicMaterial(ϵ)
@@ -88,9 +86,8 @@ struct GyrotropicMaterial{T<:Complex} <: AbstractMaterial
     ϵ::SMatrix{3,3,T,9}
 end
 
-GyrotropicMaterial(ϵ::AbstractMatrix{<:Real})    = GyrotropicMaterial(complex.(float.(ϵ)))
+GyrotropicMaterial(ϵ::AbstractMatrix{<:Real}) = GyrotropicMaterial(complex.(float.(ϵ)))
 GyrotropicMaterial(ϵ::AbstractMatrix{<:Complex}) = GyrotropicMaterial(SMatrix{3,3}(ϵ))
-
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  Layers
@@ -128,7 +125,6 @@ struct FlatLayer{Tϵ<:AbstractMaterial, Tμ<:AbstractMaterial} <: AbstractLayer
     d::Float64
 end
 
-
 # ─────────────────────────────────────────────────────────────────────────────
 #  Helper functions
 # ─────────────────────────────────────────────────────────────────────────────
@@ -137,7 +133,6 @@ end
 const _μ_Identity = IsotropicMaterial(one(ComplexF64))
 _layer_μ(stack::FlatOpticalLayer) = _μ_Identity
 _layer_μ(stack::AbstractLayer) = stack.μ
-
 
 # Azimuthal symmetry of the stack (used with asymmetric sources: rotate modes instead of re-solving)
 """
